@@ -1,0 +1,17 @@
+{
+  "name": "Advanced UV Gradient Atlas",
+  "short_name": "Gradient Atlas",
+  "start_url": "./gradient_atlas_generator.html",
+  "display": "standalone",
+  "background_color": "#0a0a0a",
+  "theme_color": "#141414",
+  "description": "A web app to generate UV gradient atlases.",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

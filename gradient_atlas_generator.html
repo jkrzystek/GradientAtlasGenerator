@@ -1,0 +1,955 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Advanced UV Gradient Atlas</title>
+    <link rel="manifest" href="./manifest.json">
+    <meta name="theme-color" content="#141414">
+    <link rel="apple-touch-icon" href="./icon.svg">
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js').then(registration => {
+            console.log('SW registered: ', registration);
+          }).catch(registrationError => {
+            console.log('SW registration failed: ', registrationError);
+          });
+        });
+      }
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        .checkerboard {
+            background-color: #0a0a0a;
+            background-image: linear-gradient(45deg, #141414 25%, transparent 25%, transparent 75%, #141414 75%, #141414), 
+                              linear-gradient(45deg, #141414 25%, transparent 25%, transparent 75%, #141414 75%, #141414);
+            background-size: 20px 20px;
+            background-position: 0 0, 10px 10px;
+        }
+        #root { height: 100vh; width: 100vw; overflow: hidden; }
+        
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #1f2937; }
+        ::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #6b7280; }
+        
+        /* Remove arrows from number inputs for cleaner UI */
+        input[type=number]::-webkit-inner-spin-button, 
+        input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        input[type=number] { -moz-appearance: textfield; }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-200 h-screen overflow-hidden font-sans antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        const GRADIENT_TYPES = [
+            // 1D: Directional
+            { id: 'linear', name: 'Linear (0 to 1)', type: '1D', group: '1D: Directional (L to R)' },
+            { id: 'linear_inv', name: 'Linear Inverted (1 to 0)', type: '1D', group: '1D: Directional (L to R)' },
+            { id: 'ease_in', name: 'Ease In (Quad)', type: '1D', group: '1D: Directional (L to R)' },
+            { id: 'ease_out', name: 'Ease Out (Quad)', type: '1D', group: '1D: Directional (L to R)' },
+            { id: 'cubic_in', name: 'Cubic In (Steep)', type: '1D', group: '1D: Directional (L to R)' },
+            { id: 'cubic_out', name: 'Cubic Out (Steep)', type: '1D', group: '1D: Directional (L to R)' },
+            { id: 'smoothstep', name: 'Smoothstep (Hermite)', type: '1D', group: '1D: Directional (L to R)' },
+            
+            // 1D: Reflected
+            { id: 'center_white', name: 'Reflected (Center White)', type: '1D', group: '1D: Reflected (Center)' },
+            { id: 'center_black', name: 'Reflected (Center Black)', type: '1D', group: '1D: Reflected (Center)' },
+            { id: 'spherical', name: 'Spherical Curve', type: '1D', group: '1D: Reflected (Center)' },
+            { id: 'gaussian_1d', name: 'Gaussian (Bell Curve)', type: '1D', group: '1D: Reflected (Center)' },
+            
+            // 1D: Waves
+            { id: 'sine_1', name: 'Sine Wave (1 Cycle)', type: '1D', group: '1D: Waves & Repeating' },
+            { id: 'sawtooth_3', name: 'Sawtooth (3 Cycles)', type: '1D', group: '1D: Waves & Repeating' },
+            { id: 'triangle_3', name: 'Triangle (3 Cycles)', type: '1D', group: '1D: Waves & Repeating' },
+            { id: 'ripple_1d', name: 'Ripple (5 Cycles)', type: '1D', group: '1D: Waves & Repeating' },
+            
+            // 2D: Centered
+            { id: 'radial_linear', name: 'Radial / Circular', type: '2D', group: '2D: Centered Shapes' },
+            { id: 'radial_sphere', name: 'Sphere / Dome', type: '2D', group: '2D: Centered Shapes' },
+            { id: 'box_center', name: 'Pyramid / Box Center', type: '2D', group: '2D: Centered Shapes' },
+            { id: 'diamond_center', name: 'Diamond Center', type: '2D', group: '2D: Centered Shapes' },
+            { id: 'torus', name: 'Torus / Ring', type: '2D', group: '2D: Centered Shapes' },
+            { id: 'star_4', name: '4-Point Star', type: '2D', group: '2D: Centered Shapes' },
+            { id: 'hexagon', name: 'Hexagonal', type: '2D', group: '2D: Centered Shapes' },
+
+            // 2D: Off-Center / Linear
+            { id: 'corner_radial', name: 'Corner Radial', type: '2D', group: '2D: Linear & Off-Center' },
+            { id: 'conical', name: 'Conical / Angle', type: '2D', group: '2D: Linear & Off-Center' },
+            { id: 'cylinder_x', name: 'Cylinder (Horizontal)', type: '2D', group: '2D: Linear & Off-Center' },
+            { id: 'cylinder_y', name: 'Cylinder (Vertical)', type: '2D', group: '2D: Linear & Off-Center' },
+
+            // 2D: Patterns
+            { id: 'ripple_2d', name: 'Radial Ripples', type: '2D', group: '2D: Patterns & Repeating' },
+            { id: 'spiral', name: 'Hypnotic Spiral', type: '2D', group: '2D: Patterns & Repeating' },
+            { id: 'cross', name: 'Intersecting Cross', type: '2D', group: '2D: Patterns & Repeating' },
+            { id: 'checkerboard', name: 'Checkerboard (4x4)', type: '2D', group: '2D: Patterns & Repeating' },
+        ];
+
+        const MODIFIERS = [
+            { id: 'sharp', name: 'Sharp Edge (Threshold)' },
+            { id: 'posterize', name: 'Stepped (Bands)' },
+            { id: 'wave_edge', name: 'Wavy Distortion' },
+            { id: 'noise_distort', name: 'Noise Distortion' },
+            { id: 'dither', name: 'Dither / Static' }
+        ];
+
+        const RESOLUTIONS = [
+            { label: '512 x 512 (Preview)', w: 512, h: 512 },
+            { label: '1024 x 1024 (1K)', w: 1024, h: 1024 },
+            { label: '2048 x 2048 (2K)', w: 2048, h: 2048 },
+            { label: '4096 x 4096 (4K)', w: 4096, h: 4096 },
+            { label: '8192 x 8192 (8K)', w: 8192, h: 8192 },
+        ];
+
+        // Web worker for rendering
+        const workerScript = `
+            function hash2d(x, y) {
+                let n = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+                return n - Math.floor(n);
+            }
+
+            self.onmessage = function(e) {
+                const { width, height, layers, bitDepth } = e.data;
+                const buffer = new Uint8ClampedArray(width * height * 4);
+                
+                for(let i=0; i<buffer.length; i+=4) {
+                    buffer[i+3] = 0; 
+                }
+
+                function getV(id, u, v) {
+                    const cx = u - 0.5;
+                    const cy = v - 0.5;
+                    const distCenter = Math.sqrt(cx*cx + cy*cy) * 2;
+                    switch(id) {
+                        case 'linear': return u;
+                        case 'linear_inv': return 1 - u;
+                        case 'center_white': return 1 - Math.abs(u - 0.5) * 2;
+                        case 'center_black': return Math.abs(u - 0.5) * 2;
+                        case 'ease_in': return u * u;
+                        case 'ease_out': return 1 - (1 - u) * (1 - u);
+                        case 'cubic_in': return u * u * u;
+                        case 'cubic_out': return 1 - Math.pow(1 - u, 3);
+                        case 'smoothstep': return u * u * (3 - 2 * u);
+                        case 'spherical': return Math.sqrt(Math.max(0, 1 - Math.pow(u * 2 - 1, 2)));
+                        case 'gaussian_1d': return Math.exp(-Math.pow((u - 0.5) * 4, 2));
+                        case 'sine_1': return (Math.sin((u - 0.25) * Math.PI * 2) + 1) / 2;
+                        case 'sawtooth_3': return (u * 3) % 1;
+                        case 'triangle_3': return Math.abs(((u * 3) % 1) * 2 - 1);
+                        case 'ripple_1d': return (Math.sin((u - 0.5) * Math.PI * 10) + 1) / 2;
+                        
+                        case 'radial_linear': return Math.max(0, 1 - distCenter);
+                        case 'radial_sphere': return Math.sqrt(Math.max(0, 1 - distCenter*distCenter));
+                        case 'box_center': return Math.max(0, 1 - Math.max(Math.abs(cx), Math.abs(cy)) * 2);
+                        case 'diamond_center': return Math.max(0, 1 - (Math.abs(cx) + Math.abs(cy)) * 2);
+                        case 'corner_radial': return Math.max(0, 1 - Math.sqrt(u*u + v*v));
+                        case 'conical': return (Math.atan2(cy, cx) + Math.PI) / (Math.PI * 2);
+                        case 'torus': return Math.max(0, 1 - Math.abs(distCenter - 0.5) * 2);
+                        case 'ripple_2d': return (Math.sin(distCenter * Math.PI * 5) + 1) / 2;
+                        case 'spiral': return ((Math.atan2(cy, cx) / (Math.PI * 2) + distCenter * 2) % 1 + 1) % 1;
+                        case 'cross': return Math.max(0, 1 - Math.min(Math.abs(cx), Math.abs(cy)) * 4);
+                        case 'star_4': return Math.max(0, 1 - (Math.sqrt(Math.abs(cx)) + Math.sqrt(Math.abs(cy))) * 1.5);
+                        case 'checkerboard': return (Math.floor(u * 4) + Math.floor(v * 4)) % 2 === 0 ? 1 : 0;
+                        case 'hexagon': return Math.max(0, 1 - Math.max(Math.abs(cx), Math.max(Math.abs(cx * 0.5 + cy * 0.866025), Math.abs(cx * 0.5 - cy * 0.866025))) * 2);
+                        case 'cylinder_x': return Math.sqrt(Math.max(0, 1 - Math.pow(cy * 2, 2)));
+                        case 'cylinder_y': return Math.sqrt(Math.max(0, 1 - Math.pow(cx * 2, 2)));
+                        default: return u;
+                    }
+                }
+
+                for (let i = 0; i < layers.length; i++) {
+                    const layer = layers[i];
+                    const startX = Math.floor(layer.x);
+                    const startY = Math.floor(layer.y);
+                    const endX = Math.min(width, Math.floor(layer.x + layer.wPx));
+                    const endY = Math.min(height, Math.floor(layer.y + layer.hPx));
+                    const modifiers = layer.modifiers || [];
+
+                    const scaleVal = layer.scale !== undefined ? layer.scale : 100;
+                    const offX = layer.offsetX !== undefined ? layer.offsetX / 100 : 0;
+                    const offY = layer.offsetY !== undefined ? layer.offsetY / 100 : 0;
+                    const rotDeg = layer.rotation !== undefined ? layer.rotation : 0;
+                    const scaleMult = 100 / Math.max(0.01, scaleVal); 
+                    
+                    const rad = rotDeg * (Math.PI / 180);
+                    const cosR = Math.cos(rad);
+                    const sinR = Math.sin(rad);
+
+                    for (let y = startY; y < endY; y++) {
+                        for (let x = startX; x < endX; x++) {
+                            let baseU = (x - startX) / Math.max(1, (endX - startX - 1));
+                            let baseV = (y - startY) / Math.max(1, (endY - startY - 1));
+                            
+                            let cu = baseU - 0.5 - offX;
+                            let cv = baseV - 0.5 - offY;
+
+                            let ru = cu * cosR - cv * sinR;
+                            let rv = cu * sinR + cv * cosR;
+
+                            let u = (ru * scaleMult) + 0.5;
+                            let v = (rv * scaleMult) + 0.5;
+
+                            for (let m = 0; m < modifiers.length; m++) {
+                                const mod = modifiers[m];
+                                const fxVal = mod.val !== undefined ? mod.val : 50;
+                                if (mod.type === 'wave_edge') {
+                                    const strength = (fxVal / 100) * 0.2;
+                                    u += Math.sin(baseV * 30) * strength;
+                                    v += Math.cos(baseU * 30) * strength;
+                                } else if (mod.type === 'noise_distort') {
+                                    const strength = (fxVal / 100) * 0.3;
+                                    u += (hash2d(x*0.05, y*0.05) - 0.5) * strength;
+                                    v += (hash2d(x*0.05 + 100, y*0.05 + 100) - 0.5) * strength;
+                                }
+                            }
+                            
+                            let val = getV(layer.type, u, v);
+                            
+                            for (let m = 0; m < modifiers.length; m++) {
+                                const mod = modifiers[m];
+                                const fxVal = mod.val !== undefined ? mod.val : 50;
+                                if (mod.type === 'sharp') {
+                                    const threshold = fxVal / 100;
+                                    val = val >= threshold ? 1 : 0;
+                                } else if (mod.type === 'posterize') {
+                                    const bands = Math.max(2, Math.floor(fxVal));
+                                    val = Math.floor(val * (bands - 0.999)) / (bands - 1);
+                                } else if (mod.type === 'dither') {
+                                    const strength = fxVal / 100;
+                                    val += (hash2d(x,y) - 0.5) * strength;
+                                }
+                            }
+
+                            // Distinct Bit Depth Handlers
+                            if (bitDepth < 32) {
+                                let steps = 255;
+                                if (bitDepth === 4) steps = 15;
+                                else if (bitDepth === 8) steps = 255;
+                                else if (bitDepth === 16) steps = 65535;
+                                val = Math.round(val * steps) / steps;
+                            }
+
+                            val = Math.max(0, Math.min(1, val));
+                            
+                            const c = Math.floor(val * 255);
+                            const idx = (y * width + x) * 4;
+                            buffer[idx] = c;
+                            buffer[idx+1] = c;
+                            buffer[idx+2] = c;
+                            buffer[idx+3] = 255;
+                        }
+                    }
+                }
+                self.postMessage({ buffer }, [buffer.buffer]);
+            };
+        `;
+
+        function App() {
+            const [selectedRes, setSelectedRes] = useState(1); 
+            const [bitDepth, setBitDepth] = useState(8);
+            const [isGenerating, setIsGenerating] = useState(false);
+            const [renderTime, setRenderTime] = useState(null);
+            
+            // Pan, Zoom, and UI State
+            const [zoom, setZoom] = useState(1);
+            const [pan, setPan] = useState({ x: 0, y: 0 });
+            const [isDragging, setIsDragging] = useState(false);
+            const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+            const [clearConfirm, setClearConfirm] = useState(false);
+            const [showFrame, setShowFrame] = useState(true);
+            
+            // Smart Tools States
+            const [showSmartTools, setShowSmartTools] = useState(false);
+            const [gridCols, setGridCols] = useState(4);
+            const [gridRows, setGridRows] = useState(4);
+            const [gridHeight, setGridHeight] = useState(100);
+            const [gridType, setGridType] = useState('box_center');
+
+            const [layers, setLayers] = useState([
+                { id: 'l1', type: 'linear', width: 100, height: 20, scale: 100, rotation: 0, offsetX: 0, offsetY: 0, fullWidth: true, modifiers: [], isMinimized: false },
+                { id: 'l1r', type: 'linear', width: 100, height: 20, scale: 100, rotation: -90, offsetX: 0, offsetY: 0, fullWidth: true, modifiers: [], isMinimized: false }, 
+                { id: 'l2', type: 'radial_linear', width: 25, height: 25, scale: 75, rotation: 0, offsetX: 0, offsetY: 0, fullWidth: false, modifiers: [{ id: 'm1', type: 'sharp', val: 35 }], isMinimized: false },
+                { id: 'l3', type: 'radial_sphere', width: 25, height: 25, scale: 60, rotation: 0, offsetX: 0, offsetY: 0, fullWidth: false, modifiers: [{ id: 'm1', type: 'posterize', val: 5 }], isMinimized: false },
+                { id: 'l4', type: 'box_center', width: 25, height: 25, scale: 80, rotation: 45, offsetX: 0, offsetY: 0, fullWidth: false, modifiers: [{ id: 'm1', type: 'wave_edge', val: 40 }], isMinimized: false }, 
+                { id: 'l5', type: 'diamond_center', width: 25, height: 25, scale: 100, rotation: 0, offsetX: 0, offsetY: 0, fullWidth: false, modifiers: [{ id: 'm1', type: 'noise_distort', val: 60 }], isMinimized: false },
+                { id: 'l6', type: 'ease_out', width: 100, height: 20, scale: 100, rotation: 0, offsetX: 0, offsetY: 0, fullWidth: true, modifiers: [{ id: 'm1', type: 'dither', val: 30 }], isMinimized: false }
+            ]);
+
+            const canvasRef = useRef(null);
+            const workerRef = useRef(null);
+            const fileInputRef = useRef(null);
+
+            // Global MouseUp listener to ensure drag state always releases
+            useEffect(() => {
+                const handleGlobalMouseUp = () => {
+                    setIsDragging(false);
+                };
+                window.addEventListener('mouseup', handleGlobalMouseUp);
+                return () => {
+                    window.removeEventListener('mouseup', handleGlobalMouseUp);
+                };
+            }, []);
+
+            useEffect(() => {
+                const blob = new Blob([workerScript], { type: 'application/javascript' });
+                workerRef.current = new Worker(URL.createObjectURL(blob));
+                return () => workerRef.current.terminate();
+            }, []);
+
+            useEffect(() => {
+                const timer = setTimeout(() => generateAtlas(), 300);
+                return () => clearTimeout(timer);
+            }, [layers, selectedRes, bitDepth]);
+
+            const getConsumedHeightPercent = (currentLayers) => {
+                let x = 0;
+                let y = 0;
+                let shelfH = 0;
+                currentLayers.forEach(layer => {
+                    const wPct = layer.fullWidth ? 100 : layer.width;
+                    if (x > 0 && x + wPct > 100.001) { 
+                        x = 0;
+                        y += shelfH;
+                        shelfH = 0;
+                    }
+                    x += wPct;
+                    shelfH = Math.max(shelfH, layer.height);
+                });
+                return y + shelfH;
+            };
+
+            const buildLayout = (currentLayers, canvasW, canvasH) => {
+                let x = 0;
+                let y = 0;
+                let shelfH = 0;
+                const computed = [];
+
+                currentLayers.forEach(layer => {
+                    const effectiveW = layer.fullWidth ? 100 : layer.width;
+                    let pxW = Math.floor((effectiveW / 100) * canvasW);
+                    let pxH = Math.floor((layer.height / 100) * canvasH);
+
+                    if (x > 0 && x + pxW > canvasW) {
+                        x = 0;
+                        y += shelfH;
+                        shelfH = 0;
+                    }
+
+                    computed.push({ ...layer, x, y, wPx: pxW, hPx: pxH });
+                    x += pxW;
+                    shelfH = Math.max(shelfH, pxH);
+                });
+                return computed;
+            };
+
+            const fillRemainingSpace = () => {
+                const used = getConsumedHeightPercent(layers);
+                if (used >= 100) {
+                    alert("Your canvas is already full or overflowing!");
+                    return;
+                }
+                const remaining = Number((100 - used).toFixed(2));
+                const newLayer = { 
+                    id: Math.random().toString(36).substr(2, 9), 
+                    type: 'linear', width: 100, height: remaining, 
+                    scale: 100, rotation: 0, offsetX: 0, offsetY: 0, 
+                    fullWidth: true, modifiers: [], isMinimized: false 
+                };
+                setLayers([...layers, newLayer]);
+            };
+
+            const normalizeHeights = () => {
+                const used = getConsumedHeightPercent(layers);
+                if (used <= 0 || used === 100) return;
+                const scaleFactor = 100 / used;
+                const scaledLayers = layers.map(l => ({ 
+                    ...l, 
+                    height: Number((l.height * scaleFactor).toFixed(2)) 
+                }));
+                setLayers(scaledLayers);
+            };
+
+            const generateGrid = () => {
+                const newLayers = [];
+                const layerW = Number((100 / gridCols).toFixed(2));
+                const layerH = Number((gridHeight / gridRows).toFixed(2));
+                const isFullWidth = gridCols === 1;
+
+                for (let i = 0; i < gridRows * gridCols; i++) {
+                    newLayers.push({
+                        id: Math.random().toString(36).substr(2, 9),
+                        type: gridType,
+                        width: layerW,
+                        height: layerH,
+                        scale: 100,
+                        rotation: 0,
+                        offsetX: 0,
+                        offsetY: 0,
+                        fullWidth: isFullWidth,
+                        modifiers: [],
+                        isMinimized: false
+                    });
+                }
+                setLayers([...layers, ...newLayers]);
+            };
+
+            const generateAtlas = () => {
+                if (!workerRef.current || layers.length === 0) {
+                    const canvas = canvasRef.current;
+                    const ctx = canvas.getContext('2d');
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    return;
+                }
+
+                setIsGenerating(true);
+                const res = RESOLUTIONS[selectedRes];
+                const canvas = canvasRef.current;
+                canvas.width = res.w;
+                canvas.height = res.h;
+                
+                const startTime = performance.now();
+                const computedLayers = buildLayout(layers, res.w, res.h);
+
+                workerRef.current.postMessage({ width: res.w, height: res.h, layers: computedLayers, bitDepth: bitDepth });
+
+                workerRef.current.onmessage = (e) => {
+                    const { buffer } = e.data;
+                    const ctx = canvas.getContext('2d');
+                    ctx.putImageData(new ImageData(buffer, res.w, res.h), 0, 0);
+                    setIsGenerating(false);
+                    setRenderTime(((performance.now() - startTime) / 1000).toFixed(3));
+                };
+            };
+
+            const downloadImage = (e) => {
+                if (e) e.preventDefault();
+                canvasRef.current.toBlob((blob) => {
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    // SAFE DOM ATTACHMENT: Replaced display:none with offscreen positioning
+                    a.style.position = 'absolute';
+                    a.style.left = '-9999px';
+                    a.style.top = '-9999px';
+                    a.href = url;
+                    a.download = `Atlas_Layout_${RESOLUTIONS[selectedRes].w}.png`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                }, 'image/png');
+            };
+
+            const saveProject = (e) => {
+                if (e) e.preventDefault();
+                const projectData = { layers, selectedRes, bitDepth };
+                const blob = new Blob([JSON.stringify(projectData, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                // SAFE DOM ATTACHMENT: Replaced display:none with offscreen positioning
+                a.style.position = 'absolute';
+                a.style.left = '-9999px';
+                a.style.top = '-9999px';
+                a.href = url;
+                a.download = `Gradient_Atlas_Project.json`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            };
+
+            const loadProject = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    try {
+                        const data = JSON.parse(event.target.result);
+                        if (data.layers) setLayers(data.layers);
+                        if (data.selectedRes !== undefined) setSelectedRes(data.selectedRes);
+                        if (data.bitDepth !== undefined) setBitDepth(data.bitDepth);
+                    } catch (err) {
+                        alert("Invalid project file.");
+                    }
+                };
+                reader.readAsText(file);
+            };
+
+            const addLayer = () => {
+                const newLayer = { id: Math.random().toString(36).substr(2, 9), type: 'linear', width: 100, height: 20, scale: 100, rotation: 0, offsetX: 0, offsetY: 0, fullWidth: true, modifiers: [], isMinimized: false };
+                setLayers([...layers, newLayer]);
+            };
+
+            const duplicateLayer = (id) => {
+                const layerIndex = layers.findIndex(l => l.id === id);
+                if (layerIndex === -1) return;
+                
+                const layerToCopy = layers[layerIndex];
+                const clonedLayer = {
+                    ...layerToCopy,
+                    id: Math.random().toString(36).substr(2, 9),
+                    modifiers: layerToCopy.modifiers.map(m => ({ ...m, id: Math.random().toString(36).substr(2, 9) }))
+                };
+                
+                const newLayers = [...layers];
+                newLayers.splice(layerIndex + 1, 0, clonedLayer);
+                setLayers(newLayers);
+            };
+
+            const clearLayers = () => {
+                if (clearConfirm) {
+                    setLayers([]);
+                    setClearConfirm(false);
+                } else {
+                    setClearConfirm(true);
+                    setTimeout(() => setClearConfirm(false), 3000); 
+                }
+            };
+
+            const handleWheel = (e) => {
+                const scaleAdjust = e.deltaY > 0 ? 0.9 : 1.1;
+                setZoom(prev => Math.max(0.1, Math.min(prev * scaleAdjust, 10)));
+            };
+
+            const handleMouseDown = (e) => {
+                setIsDragging(true);
+                setDragStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+            };
+
+            const handleMouseMove = (e) => {
+                if (!isDragging) return;
+                setPan({ x: e.clientX - dragStart.x, y: e.clientY - dragStart.y });
+            };
+
+            const handleMouseUp = () => setIsDragging(false);
+
+            const resetView = () => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+            };
+
+            const updateLayer = (id, field, value) => {
+                setLayers(layers.map(l => {
+                    if (l.id !== id) return l;
+                    const updated = { ...l, [field]: value };
+                    if (field === 'type') {
+                        const isNow1D = GRADIENT_TYPES.find(g=>g.id===value)?.type === '1D';
+                        updated.fullWidth = isNow1D;
+                        if (isNow1D) updated.width = 100;
+                        else if (updated.width === 100) updated.width = 25;
+                    }
+                    return updated;
+                }));
+            };
+
+            const addModifier = (layerId) => {
+                setLayers(layers.map(l => {
+                    if (l.id !== layerId) return l;
+                    return { ...l, modifiers: [...l.modifiers, { id: Math.random().toString(36).substr(2, 9), type: 'sharp', val: 50 }] };
+                }));
+            };
+
+            const updateModifier = (layerId, modId, field, value) => {
+                setLayers(layers.map(l => {
+                    if (l.id !== layerId) return l;
+                    return { ...l, modifiers: l.modifiers.map(m => m.id === modId ? { ...m, [field]: value } : m) };
+                }));
+            };
+
+            const removeModifier = (layerId, modId) => {
+                setLayers(layers.map(l => {
+                    if (l.id !== layerId) return l;
+                    return { ...l, modifiers: l.modifiers.filter(m => m.id !== modId) };
+                }));
+            };
+
+            const moveLayer = (index, dir) => {
+                if (index + dir < 0 || index + dir >= layers.length) return;
+                const newArr = [...layers];
+                const temp = newArr[index];
+                newArr[index] = newArr[index + dir];
+                newArr[index + dir] = temp;
+                setLayers(newArr);
+            };
+
+            const deleteLayer = (id) => setLayers(layers.filter(l => l.id !== id));
+
+            const isAllMinimized = layers.length > 0 && layers.every(l => l.isMinimized);
+
+            const toggleAllLayersMinimized = () => {
+                const newState = !isAllMinimized;
+                setLayers(layers.map(l => ({ ...l, isMinimized: newState })));
+            };
+
+            return (
+                <div className="flex flex-col md:flex-row h-screen w-full overflow-hidden">
+                    {/* LEFT SIDEBAR: Layers Controller */}
+                    <div className="w-full md:w-[480px] bg-gray-800 border-r border-gray-700 flex flex-col h-full shrink-0 shadow-2xl relative z-50">
+                        
+                        <div className="p-5 border-b border-gray-700 flex flex-wrap gap-3 justify-between items-center bg-gray-900 shrink-0">
+                            <div>
+                                <h1 className="text-xl font-bold text-white tracking-tight">Atlas Flow Layout</h1>
+                                <p className="text-xs text-gray-400">Layer-based texture packer</p>
+                            </div>
+                            <div className="flex flex-wrap gap-2 select-none">
+                                <input 
+                                    type="file" 
+                                    ref={fileInputRef} 
+                                    // FORCE RESET: This clears the file memory so clicking "Load" works instantly every time
+                                    onClick={(e) => { e.target.value = null; }} 
+                                    onChange={loadProject} 
+                                    accept=".json" 
+                                    // OFF-SCREEN HIDING: Prevents strict browsers from blocking programmatic clicks
+                                    style={{ position: 'absolute', top: '-9999px', left: '-9999px' }} 
+                                />
+                                <button 
+                                    type="button"
+                                    onClick={(e) => { e.preventDefault(); fileInputRef.current.click(); }} 
+                                    className="bg-gray-700 hover:bg-gray-600 active:scale-95 text-white text-sm font-bold py-2 px-3 rounded transition-all shadow" 
+                                    title="Load Project JSON"
+                                >
+                                    Load
+                                </button>
+                                <button 
+                                    type="button"
+                                    onClick={saveProject} 
+                                    className="bg-gray-700 hover:bg-gray-600 active:scale-95 text-white text-sm font-bold py-2 px-3 rounded transition-all shadow" 
+                                    title="Save Project JSON"
+                                >
+                                    Save
+                                </button>
+                                <button 
+                                    type="button"
+                                    onClick={downloadImage} 
+                                    className="bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-sm font-bold py-2 px-4 rounded transition-all shadow"
+                                >
+                                    Export PNG
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Controls Header */}
+                        <div className="p-4 bg-gray-800 border-b border-gray-700 flex flex-col gap-3 shrink-0">
+                            <div className="flex gap-2">
+                                <select 
+                                    className="bg-gray-900 border border-gray-600 text-gray-200 text-sm rounded focus:ring-blue-500 focus:border-blue-500 block p-2 outline-none w-1/2"
+                                    value={selectedRes} onChange={(e) => setSelectedRes(parseInt(e.target.value))}
+                                >
+                                    {RESOLUTIONS.map((res, idx) => <option key={idx} value={idx}>{res.label}</option>)}
+                                </select>
+
+                                <select 
+                                    className="bg-gray-900 border border-gray-600 text-gray-200 text-sm rounded focus:ring-blue-500 focus:border-blue-500 block p-2 outline-none w-1/2"
+                                    value={bitDepth} onChange={(e) => setBitDepth(parseInt(e.target.value))}
+                                >
+                                    <option value={4}>4-Bit (16 steps)</option>
+                                    <option value={8}>8-Bit (256 steps)</option>
+                                    <option value={16}>16-Bit (65,536 steps)</option>
+                                    <option value={32}>32-Bit Float (Smooth)</option>
+                                </select>
+                            </div>
+                            
+                            <div className="flex justify-between items-center mt-1">
+                                <div className="flex items-center gap-2">
+                                    <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Layers Map</span>
+                                    {layers.length > 0 && (
+                                        <button 
+                                            onClick={toggleAllLayersMinimized} 
+                                            className="text-[10px] bg-gray-700 hover:bg-gray-600 text-gray-300 px-1.5 py-0.5 rounded border border-gray-600 transition-colors"
+                                            title={isAllMinimized ? "Expand all layers" : "Collapse all layers"}
+                                        >
+                                            {isAllMinimized ? '▶ Expand All' : '▼ Collapse All'}
+                                        </button>
+                                    )}
+                                </div>
+                                <div className="flex gap-2 shrink-0">
+                                    <button 
+                                        onClick={clearLayers} 
+                                        className={`${clearConfirm ? 'bg-red-600 text-white' : 'bg-gray-700 text-gray-300 hover:bg-red-600'} text-sm font-bold py-1.5 px-3 rounded flex items-center transition-colors shadow`} 
+                                        title="Clear all layers"
+                                    >
+                                        <span>{clearConfirm ? 'Sure?' : 'Clear'}</span>
+                                    </button>
+                                    <button 
+                                        onClick={() => setShowSmartTools(!showSmartTools)} 
+                                        className={`text-sm font-bold py-1.5 px-3 rounded transition-colors shadow border ${showSmartTools ? 'bg-purple-600 border-purple-500 text-white' : 'bg-purple-900/40 border-purple-800/50 text-purple-300 hover:bg-purple-800'}`}
+                                    >
+                                        ⚡ Tools
+                                    </button>
+                                    <button onClick={addLayer} className="bg-green-600 hover:bg-green-500 text-white text-sm font-bold py-1.5 px-3 rounded flex items-center transition-transform active:scale-95 shadow-lg">
+                                        <span>+ Add Layer</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* SMART TOOLS PANEL */}
+                        {showSmartTools && (
+                            <div className="bg-purple-900/20 border-b border-purple-800/50 p-4 shrink-0 shadow-inner">
+                                <div className="flex justify-between items-center mb-3">
+                                    <span className="text-[10px] uppercase text-purple-400 font-bold tracking-widest">Smart Distribution Tools</span>
+                                </div>
+                                
+                                <div className="flex gap-2 mb-4">
+                                    <button onClick={fillRemainingSpace} className="flex-1 bg-gray-800 hover:bg-gray-700 text-white text-xs font-bold py-2 px-2 rounded border border-gray-600 transition-colors shadow">
+                                        ⬇️ Fill Empty Space
+                                    </button>
+                                    <button onClick={normalizeHeights} className="flex-1 bg-gray-800 hover:bg-gray-700 text-white text-xs font-bold py-2 px-2 rounded border border-gray-600 transition-colors shadow" title="Scales existing layers up or down to exactly hit 100% height">
+                                        ↕️ Normalize to 100%
+                                    </button>
+                                </div>
+
+                                <div className="bg-gray-900 rounded p-3 border border-gray-700">
+                                    <span className="block text-[10px] uppercase text-gray-500 font-bold mb-2">Grid / Array Generator</span>
+                                    <div className="flex gap-2 mb-2">
+                                        <div className="flex-1">
+                                            <label className="block text-[9px] text-gray-400 font-bold">Cols (Width)</label>
+                                            <input type="number" min="1" max="16" className="w-full bg-gray-800 border border-gray-600 text-white text-xs rounded px-1 py-1 outline-none text-center" value={gridCols} onChange={e => setGridCols(parseInt(e.target.value)||1)} />
+                                        </div>
+                                        <div className="flex-1">
+                                            <label className="block text-[9px] text-gray-400 font-bold">Rows (Count)</label>
+                                            <input type="number" min="1" max="64" className="w-full bg-gray-800 border border-gray-600 text-white text-xs rounded px-1 py-1 outline-none text-center" value={gridRows} onChange={e => setGridRows(parseInt(e.target.value)||1)} />
+                                        </div>
+                                        <div className="flex-1">
+                                            <label className="block text-[9px] text-gray-400 font-bold">Total H %</label>
+                                            <input type="number" min="1" max="100" className="w-full bg-gray-800 border border-gray-600 text-white text-xs rounded px-1 py-1 outline-none text-center" value={gridHeight} onChange={e => setGridHeight(parseInt(e.target.value)||100)} />
+                                        </div>
+                                    </div>
+                                    <div className="flex gap-2 items-end">
+                                        <div className="flex-1">
+                                            <label className="block text-[9px] text-gray-400 font-bold">Gradient Type</label>
+                                            <select className="w-full bg-gray-800 border border-gray-600 text-white text-xs rounded px-1 py-1.5 outline-none" value={gridType} onChange={e => setGridType(e.target.value)}>
+                                                {GRADIENT_TYPES.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}
+                                            </select>
+                                        </div>
+                                        <button onClick={generateGrid} className="bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold py-1.5 px-3 rounded transition-colors shadow whitespace-nowrap">
+                                            + Append Grid
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Layers List (Scrollable Area) */}
+                        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-900/50 min-h-0">
+                            {layers.length === 0 && (
+                                <div className="text-center text-gray-500 p-8 border-2 border-dashed border-gray-700 rounded-xl">
+                                    No layers. Add a gradient to start!
+                                </div>
+                            )}
+
+                            {layers.map((layer, index) => {
+                                const is1D = GRADIENT_TYPES.find(g => g.id === layer.type)?.type === '1D';
+                                const isFullWidth = layer.fullWidth !== undefined ? layer.fullWidth : is1D;
+                                
+                                return (
+                                    <div key={layer.id} className={`bg-gray-800 border ${layer.isMinimized ? 'border-gray-700 opacity-80' : 'border-gray-600'} rounded-lg p-3 shadow relative group transition-all`}>
+                                        
+                                        {/* Layer Header */}
+                                        <div className={`flex gap-2 ${layer.isMinimized ? '' : 'mb-3'}`}>
+                                            <div className="flex flex-col bg-gray-900 rounded border border-gray-700 overflow-hidden shrink-0">
+                                                <button onClick={() => moveLayer(index, -1)} className="px-2 py-0.5 hover:bg-gray-700 text-gray-400 hover:text-white leading-none text-xs">▲</button>
+                                                <button onClick={() => moveLayer(index, 1)} className="px-2 py-0.5 hover:bg-gray-700 text-gray-400 hover:text-white leading-none text-xs border-t border-gray-700">▼</button>
+                                            </div>
+                                            
+                                            <button 
+                                                onClick={() => updateLayer(layer.id, 'isMinimized', !layer.isMinimized)} 
+                                                className={`w-6 rounded border flex items-center justify-center transition-colors shrink-0 font-bold text-[10px] ${layer.isMinimized ? 'bg-gray-700 border-gray-500 text-white hover:bg-gray-600' : 'bg-gray-900 border-gray-600 text-gray-400 hover:bg-gray-700'}`}
+                                                title={layer.isMinimized ? "Expand settings" : "Minimize layer"}
+                                            >
+                                                {layer.isMinimized ? '▶' : '▼'}
+                                            </button>
+
+                                            <select 
+                                                className="flex-1 bg-gray-900 border border-gray-600 text-white text-sm rounded px-2 py-1 outline-none truncate"
+                                                value={layer.type} onChange={e => updateLayer(layer.id, 'type', e.target.value)}
+                                            >
+                                                {[...new Set(GRADIENT_TYPES.map(g => g.group))].map(groupName => (
+                                                    <optgroup key={groupName} label={groupName}>
+                                                        {GRADIENT_TYPES.filter(g => g.group === groupName).map(g => (
+                                                            <option key={g.id} value={g.id}>{g.name}</option>
+                                                        ))}
+                                                    </optgroup>
+                                                ))}
+                                            </select>
+                                            
+                                            <button onClick={() => duplicateLayer(layer.id)} title="Duplicate Layer" className="bg-blue-900/50 hover:bg-blue-600 text-blue-200 px-2 rounded border border-blue-800 transition-colors shrink-0">
+                                                ⧉
+                                            </button>
+                                            <button onClick={() => deleteLayer(layer.id)} title="Delete Layer" className="bg-red-900/50 hover:bg-red-600 text-red-200 px-3 rounded border border-red-800 transition-colors shrink-0">
+                                                ✕
+                                            </button>
+                                        </div>
+
+                                        {/* Hidden Settings when minimized */}
+                                        {!layer.isMinimized && (
+                                            <>
+                                                {/* Layer Transform Settings Grid */}
+                                                <div className="grid grid-cols-6 gap-2 mb-3">
+                                                    <div>
+                                                        <div className="flex items-center justify-between mb-1">
+                                                            <label className="block text-[9px] uppercase text-gray-400 font-bold truncate">W %</label>
+                                                            <label className="flex items-center gap-0.5 cursor-pointer" title="Toggle Full Width (100%)">
+                                                                <input type="checkbox" className="w-2.5 h-2.5 bg-gray-900 border-gray-600 rounded-sm" checked={isFullWidth} onChange={e => updateLayer(layer.id, 'fullWidth', e.target.checked)} />
+                                                                <span className="text-[8px] text-gray-400">FULL</span>
+                                                            </label>
+                                                        </div>
+                                                        <input 
+                                                            type="number" min="1" max="100" title="Block Width"
+                                                            className={`w-full bg-gray-900 border text-sm rounded px-1 py-1 outline-none text-center ${isFullWidth ? 'border-gray-700 text-gray-600 cursor-not-allowed' : 'border-gray-600 text-white focus:border-blue-500'}`}
+                                                            value={isFullWidth ? 100 : layer.width} 
+                                                            disabled={isFullWidth}
+                                                            onChange={e => updateLayer(layer.id, 'width', parseFloat(e.target.value) || 1)}
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-[9px] uppercase text-gray-400 mb-1 font-bold truncate">H %</label>
+                                                        <input 
+                                                            type="number" min="1" max="100" title="Block Height"
+                                                            className="w-full bg-gray-900 border border-gray-600 text-white text-sm rounded px-1 py-1 outline-none text-center focus:border-blue-500"
+                                                            value={layer.height} 
+                                                            onChange={e => updateLayer(layer.id, 'height', parseFloat(e.target.value) || 1)}
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-[9px] uppercase text-blue-400 mb-1 font-bold truncate" title="Shrink or grow the shape">Scale</label>
+                                                        <input 
+                                                            type="number" min="1" max="500" 
+                                                            className="w-full bg-gray-900 border border-blue-800/50 text-white text-sm rounded px-1 py-1 outline-none text-center focus:border-blue-500"
+                                                            value={layer.scale !== undefined ? layer.scale : 100} 
+                                                            onChange={e => updateLayer(layer.id, 'scale', parseFloat(e.target.value) || 0)}
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-[9px] uppercase text-green-400 mb-1 font-bold truncate" title="Rotation in Degrees">Rot °</label>
+                                                        <input 
+                                                            type="number" 
+                                                            className="w-full bg-gray-900 border border-green-800/50 text-white text-sm rounded px-1 py-1 outline-none text-center focus:border-green-500"
+                                                            value={layer.rotation !== undefined ? layer.rotation : 0} 
+                                                            onChange={e => updateLayer(layer.id, 'rotation', parseFloat(e.target.value) || 0)}
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-[9px] uppercase text-purple-400 mb-1 font-bold truncate" title="Offset X (Horizontal)">Off X</label>
+                                                        <input 
+                                                            type="number" 
+                                                            className="w-full bg-gray-900 border border-purple-800/50 text-white text-sm rounded px-1 py-1 outline-none text-center focus:border-purple-500"
+                                                            value={layer.offsetX !== undefined ? layer.offsetX : 0} 
+                                                            onChange={e => updateLayer(layer.id, 'offsetX', parseFloat(e.target.value) || 0)}
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-[9px] uppercase text-purple-400 mb-1 font-bold truncate" title="Offset Y (Vertical)">Off Y</label>
+                                                        <input 
+                                                            type="number" 
+                                                            className="w-full bg-gray-900 border border-purple-800/50 text-white text-sm rounded px-1 py-1 outline-none text-center focus:border-purple-500"
+                                                            value={layer.offsetY !== undefined ? layer.offsetY : 0} 
+                                                            onChange={e => updateLayer(layer.id, 'offsetY', parseFloat(e.target.value) || 0)}
+                                                        />
+                                                    </div>
+                                                </div>
+
+                                                {/* FX Pipeline */}
+                                                <div className="bg-gray-900/40 rounded border border-gray-700/50 p-2">
+                                                    <div className="flex justify-between items-center mb-1">
+                                                        <label className="text-[9px] uppercase text-yellow-500 font-bold">FX Pipeline</label>
+                                                        <button onClick={() => addModifier(layer.id)} className="text-[9px] font-bold text-yellow-500 hover:text-yellow-300 bg-yellow-900/30 px-1.5 py-0.5 rounded border border-yellow-800/50 transition-colors">+ Add FX</button>
+                                                    </div>
+                                                    
+                                                    {layer.modifiers.length === 0 && (
+                                                        <div className="text-[10px] text-gray-500 italic text-center py-1 border border-dashed border-gray-700/50 rounded">No effects applied.</div>
+                                                    )}
+                                                    
+                                                    <div className="flex flex-col gap-1.5">
+                                                        {layer.modifiers.map(mod => (
+                                                            <div key={mod.id} className="flex gap-1">
+                                                                <select 
+                                                                    className="flex-1 bg-gray-800 border border-gray-600 text-gray-200 text-xs rounded px-1 py-1 outline-none focus:border-yellow-500"
+                                                                    value={mod.type} onChange={e => updateModifier(layer.id, mod.id, 'type', e.target.value)}
+                                                                >
+                                                                    {MODIFIERS.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                                                                </select>
+                                                                <input 
+                                                                    type="number" min="0" max="100" title="Effect Amount or Band Count"
+                                                                    className="w-12 bg-gray-800 border border-gray-600 text-white text-xs rounded px-1 py-1 outline-none focus:border-yellow-500 text-center"
+                                                                    value={mod.val} 
+                                                                    onChange={e => updateModifier(layer.id, mod.id, 'val', parseFloat(e.target.value) || 0)}
+                                                                />
+                                                                <button onClick={() => removeModifier(layer.id, mod.id)} className="w-6 bg-red-900/30 hover:bg-red-600/80 text-red-400 rounded border border-red-900/50 flex items-center justify-center text-xs transition-colors">✕</button>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            </>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    {/* RIGHT MAIN: Canvas Preview */}
+                    <div className="flex-1 relative bg-gray-900 flex flex-col overflow-hidden">
+                        <div className="h-10 border-b border-gray-800 flex items-center px-4 justify-between bg-black/30 z-20 relative shadow-md">
+                            <div className="text-xs text-gray-500 font-mono">
+                                Live Preview • {RESOLUTIONS[selectedRes].w} x {RESOLUTIONS[selectedRes].h}
+                            </div>
+                            <div className="flex gap-4">
+                                <div className="text-xs text-gray-400 font-mono">
+                                    Space Used: <span className={getConsumedHeightPercent(layers) > 100 ? 'text-red-400 font-bold' : 'text-green-400 font-bold'}>{getConsumedHeightPercent(layers).toFixed(1)}%</span>
+                                </div>
+                                {isGenerating ? (
+                                    <div className="text-xs text-blue-400 font-mono animate-pulse">Rendering...</div>
+                                ) : renderTime ? (
+                                    <div className="text-xs text-gray-500 font-mono">({renderTime}s)</div>
+                                ) : null}
+                            </div>
+                        </div>
+
+                        <div 
+                            className={`flex-1 p-8 flex items-center justify-center overflow-hidden relative checkerboard ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+                            onWheel={handleWheel}
+                            onMouseDown={handleMouseDown}
+                            onMouseMove={handleMouseMove}
+                            onMouseUp={handleMouseUp}
+                            onMouseLeave={handleMouseUp}
+                        >
+                            <div 
+                                style={{ 
+                                    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, 
+                                    transformOrigin: 'center'
+                                }}
+                            >
+                                <canvas 
+                                    ref={canvasRef} 
+                                    className={`shadow-2xl transition-all duration-200 ${showFrame ? 'ring-2 ring-white/80 ring-offset-4 ring-offset-[#0a0a0a]' : 'ring-1 ring-gray-700/50'}`}
+                                    style={{ imageRendering: 'pixelated' }} 
+                                ></canvas>
+                            </div>
+
+                            {/* View Controls Overlay */}
+                            <div className="absolute bottom-6 right-6 flex items-center gap-1 bg-gray-800/90 p-1.5 rounded-lg border border-gray-700 shadow-xl backdrop-blur-sm z-20">
+                                <button onClick={() => setShowFrame(!showFrame)} className={`px-3 h-8 flex items-center justify-center text-xs text-white rounded transition-colors font-bold uppercase tracking-wider mr-2 ${showFrame ? 'bg-blue-600 hover:bg-blue-500' : 'bg-gray-700 hover:bg-gray-600'}`}>Frame</button>
+                                <button onClick={() => setZoom(z => Math.max(0.1, z - 0.2))} className="w-8 h-8 flex items-center justify-center bg-gray-700 hover:bg-gray-600 text-white rounded transition-colors font-bold">-</button>
+                                <span className="text-xs font-mono text-gray-300 w-12 text-center select-none">{Math.round(zoom * 100)}%</span>
+                                <button onClick={() => setZoom(z => Math.min(10, z + 0.2))} className="w-8 h-8 flex items-center justify-center bg-gray-700 hover:bg-gray-600 text-white rounded transition-colors font-bold">+</button>
+                                <div className="w-px h-6 bg-gray-600 mx-1"></div>
+                                <button onClick={resetView} className="px-3 h-8 flex items-center justify-center bg-gray-700 hover:bg-gray-600 text-xs text-white rounded transition-colors font-bold uppercase tracking-wider">Reset</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
